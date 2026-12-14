@@ -154,7 +154,7 @@ export default async function WebsiteInhaltPage({
   /* =========================================================
      PAGE MEDIA AUS NEON
 
-     Die Bilddateien bleiben im Supabase Storage.
+     Die Bilddateien liegen direkt in Neon PostgreSQL.
   ========================================================= */
 
   try {
@@ -275,172 +275,76 @@ export default async function WebsiteInhaltPage({
 
         <div className="mt-8">
           <WebsiteContentEditor
-            initialContents={contents}
-          />
+  initialContents={contents}
+  page={page}
+  sectionEditors={{
+  team: page === 'team' ? (
+    <PageMediaEditor
+      page={page}
+      mediaType="team"
+      title="Zusätzliches Team-Bild"
+      description="Das zweite Bild auf der Teamseite."
+      initialMedia={media.find((item) => item.media_type === 'team') || null}
+    />
+  ) : null,
+
+  projects: page === 'referenzen' ? (
+    <PageMediaEditor
+      page={page}
+      mediaType="references"
+      title="Referenzen-Bild"
+      description="Zusätzliches Bild der Referenzseite."
+      initialMedia={media.find((item) => item.media_type === 'references') || null}
+    />
+  ) : null,
+
+  overview: page === 'news' ? (
+    <PageMediaEditor
+      page={page}
+      mediaType="news"
+      title="News-Bild"
+      description="Zusätzliches Bild der News-Seite."
+      initialMedia={media.find((item) => item.media_type === 'news') || null}
+    />
+  ) : null,
+
+  location: page === 'kontakt' ? (
+    <PageMediaEditor
+      page={page}
+      mediaType="contact"
+      title="Kontakt-Bild"
+      description="Zusätzliches Bild der Kontaktseite."
+      initialMedia={media.find((item) => item.media_type === 'contact') || null}
+    />
+  ) : null,
+
+  intro: page === 'dienstleistungen' ? (
+    <PageMediaEditor
+      page={page}
+      mediaType="services"
+      title="Dienstleistungen-Bild"
+      description="Zusätzliches Bild der Dienstleistungsseite."
+      initialMedia={media.find((item) => item.media_type === 'services') || null}
+    />
+  ) : null,
+}}
+heroEditor={
+    page !== 'datenschutz' && page !== 'impressum' && page !== 'footer' ? (
+      <PageMediaEditor
+        page={page}
+        mediaType="hero"
+        title="Hero-Bild"
+        description="Das Hintergrundbild dieser Seite."
+        initialMedia={
+          media.find((item) => item.media_type === 'hero') || null
+        }
+      />
+    ) : undefined
+  }
+/>
         </div>
 
-        {/* BILDER */}
 
-        <section className="mt-10">
-          <div className="mb-6">
-            <div className="mb-3 h-1 w-14 bg-[#1dabff]" />
-
-            <h2 className="text-2xl font-bold md:text-3xl">
-              Bilder
-            </h2>
-
-            <p className="mt-2 max-w-3xl text-sm leading-6 text-gray-500">
-              Hier kannst du die Bilder dieser Seite verwalten.
-              Die Bilddateien werden im Supabase Storage im
-              Bucket <strong>page-media</strong> gespeichert.
-              Die Zuordnungen liegen in Neon.
-            </p>
-          </div>
-
-          {/* FEHLER MEDIA */}
-
-          {pageMediaError && (
-            <div className="mb-6 rounded-2xl border border-red-200 bg-red-50 p-5">
-              <h3 className="font-semibold text-red-800">
-                Fehler beim Laden der Bilder aus Neon
-              </h3>
-
-              <p className="mt-1 text-sm text-red-700">
-                {pageMediaError}
-              </p>
-            </div>
-          )}
-
-          {/* HERO */}
-
-          <PageMediaEditor
-            page={page}
-            mediaType="hero"
-            title="Hero-Bild"
-            description="Das Hauptbild oben auf der Seite."
-            initialMedia={
-              media.find((item) => item.media_type === 'hero') || null
-            }
-          />
-
-          {/* TEAM ZUSATZBILD */}
-
-          {page === 'team' && (
-            <div className="mt-6">
-              <PageMediaEditor
-                page={page}
-                mediaType="team"
-                title="Zusätzliches Team-Bild"
-                description="Das zweite Bild auf der Teamseite."
-                initialMedia={
-                  media.find((item) => item.media_type === 'team') || null
-                }
-              />
-            </div>
-          )}
-
-          {/* REFERENZEN BILD */}
-
-          {page === 'referenzen' && (
-            <div className="mt-6">
-              <PageMediaEditor
-                page={page}
-                mediaType="references"
-                title="Referenzen-Bild"
-                description="Bild für den oberen Bereich der Referenzseite."
-                initialMedia={
-                  media.find((item) => item.media_type === 'references') || null
-                }
-              />
-            </div>
-          )}
-
-          {/* NEWS BILD */}
-
-          {page === 'news' && (
-            <div className="mt-6">
-              <PageMediaEditor
-                page={page}
-                mediaType="news"
-                title="News-Bild"
-                description="Bild für den oberen Bereich der News-Seite."
-                initialMedia={
-                  media.find((item) => item.media_type === 'news') || null
-                }
-              />
-            </div>
-          )}
-
-          {/* KONTAKT BILD */}
-
-          {page === 'kontakt' && (
-            <div className="mt-6">
-              <PageMediaEditor
-                page={page}
-                mediaType="contact"
-                title="Kontakt-Bild"
-                description="Bild für den Kontaktbereich."
-                initialMedia={
-                  media.find((item) => item.media_type === 'contact') || null
-                }
-              />
-            </div>
-          )}
-
-          {/* DIENSTLEISTUNGEN BILD */}
-
-          {page === 'dienstleistungen' && (
-            <div className="mt-6">
-              <PageMediaEditor
-                page={page}
-                mediaType="services"
-                title="Dienstleistungen-Bild"
-                description="Bild für die Dienstleistungsseite."
-                initialMedia={
-                  media.find((item) => item.media_type === 'services') || null
-                }
-              />
-            </div>
-          )}
-        </section>
-
-        {/* ZUSAMMENFASSUNG */}
-
-        <section className="mb-8 mt-8 rounded-2xl border border-neutral-200 bg-white p-5">
-          <div className="flex gap-4">
-            <div
-              className="
-                flex h-9 w-9 shrink-0 items-center
-                justify-center rounded-full bg-neutral-100
-                text-sm text-neutral-500
-              "
-            >
-              i
-            </div>
-
-            <div>
-              <h3 className="font-semibold text-neutral-800">
-                Medienverwaltung
-              </h3>
-
-              <p className="mt-1 text-sm leading-6 text-neutral-500">
-                Die Bilddateien bleiben im Supabase Storage
-                im Bucket <strong>page-media</strong>.
-                Die Zuordnung erfolgt über die Neon-Tabelle
-                <strong> page_media</strong>.
-              </p>
-
-              <p className="mt-2 text-sm leading-6 text-neutral-500">
-                Transparenz, Sichtbarkeit und Alt-Text werden
-                in der Datenbank gespeichert. Das Speichern
-                dieser Angaben und das Hochladen oder Löschen
-                der Bilddateien wird weiterhin durch
-                <strong> PageMediaEditor </strong>
-                gesteuert.
-              </p>
-            </div>
-          </div>
-        </section>
       </div>
     </main>
   )

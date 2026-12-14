@@ -124,10 +124,10 @@ export default function PageMediaEditor({
 
       if (
         file.size >
-        10 * 1024 * 1024
+        4 * 1024 * 1024
       ) {
         throw new Error(
-          'Das Bild darf maximal 10 MB gross sein.'
+          'Das Bild darf maximal 4 MB gross sein.'
         )
       }
 

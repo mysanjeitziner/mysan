@@ -15,7 +15,7 @@ async function requireAdmin() {
   return user;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const user = await requireAdmin();
 
@@ -26,7 +26,17 @@ export async function GET() {
       );
     }
 
-    const contents = await sql`
+    const url = new URL(request.url);
+    const page = url.searchParams.get("page");
+
+    const contents = page
+      ? await sql`
+          SELECT *
+          FROM public.site_content
+          WHERE page = ${page}
+          ORDER BY section, sort_order
+        `
+      : await sql`
       SELECT
         id,
         page,
