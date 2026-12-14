@@ -1,7 +1,13 @@
+﻿import { Pool } from "pg";
 import { NextResponse } from "next/server";
 import { sql } from "@/lib/neon";
 import { getAdminUser } from "@/lib/auth-admin";
 
+
+const referencePool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: 5,
+});
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -185,72 +191,109 @@ export async function DELETE(
     );
   }
 
+  const { id } = await params;
+
+  const uuidPattern =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  if (!uuidPattern.test(id)) {
+    return NextResponse.json(
+      { error: "Ungültige Referenz-ID." },
+      { status: 400 }
+    );
+  }
+
+  const client = await referencePool.connect();
+
   try {
-    const { id } = await params;
+    await client.query("BEGIN");
 
-    /*
-     * 1. Prüfen, ob die Referenz existiert.
-     */
+    const referenceResult = await client.query(
+      `SELECT id, title
+       FROM public."references"
+       WHERE id = $1
+       FOR UPDATE`,
+      [id]
+    );
 
-    const references = await sql`
-      SELECT id, title
-      FROM public."references"
-      WHERE id = ${id}
-      LIMIT 1
-    `;
+    if (referenceResult.rows.length === 0) {
+      await client.query("ROLLBACK");
 
-    if (references.length === 0) {
       return NextResponse.json(
         { error: "Referenz nicht gefunden." },
         { status: 404 }
       );
     }
 
-    /*
-     * 2. Zugehörige Bilddatensätze zählen.
-     */
+    const imagesResult = await client.query(
+      `SELECT image_url
+       FROM public.reference_images
+       WHERE reference_id = $1`,
+      [id]
+    );
 
-    const imageRows = await sql`
-      SELECT id
-      FROM public.reference_images
-      WHERE reference_id = ${id}
-    `;
-
-    /*
-     * 3. Referenz löschen.
-     *
-     * Voraussetzung: Die Fremdschlüsselbeziehung
-     * reference_images.reference_id verwendet
-     * ON DELETE CASCADE.
-     */
-
-    const result = await sql`
-      DELETE FROM public."references"
-      WHERE id = ${id}
-      RETURNING id, title
-    `;
-
-    if (result.length === 0) {
-      return NextResponse.json(
-        { error: "Referenz konnte nicht gefunden werden." },
-        { status: 404 }
+    const imageIds = imagesResult.rows
+      .map((row: { image_url: string }) => {
+        const match = row.image_url?.match(
+          /^\/api\/media\/([0-9a-f-]{36})$/i
+        );
+        return match ? match[1] : null;
+      })
+      .filter((value: string | null): value is string =>
+        value !== null && uuidPattern.test(value)
       );
+
+    await client.query(
+      `DELETE FROM public."references"
+       WHERE id = $1`,
+      [id]
+    );
+
+    let deletedFiles = 0;
+
+    for (const imageId of new Set(imageIds)) {
+      const result = await client.query(
+        `DELETE FROM public.media_files
+         WHERE id = $1
+         AND NOT EXISTS (
+           SELECT 1 FROM public.reference_images
+           WHERE image_url = $2
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM public.page_media
+           WHERE public_url = $2
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM public.news
+           WHERE image_url = $2
+         )`,
+        [imageId, `/api/media/${imageId}`]
+      );
+
+      deletedFiles += result.rowCount ?? 0;
     }
+
+    await client.query("COMMIT");
 
     return NextResponse.json({
       success: true,
       message: "Referenz erfolgreich gelöscht.",
-      deletedReference: result[0],
-      deletedImageRecords: imageRows.length,
+      deletedReference: referenceResult.rows[0],
+      deletedImageRecords: imagesResult.rows.length,
+      deletedImageFiles: deletedFiles,
     });
+
   } catch (error) {
+    await client.query("ROLLBACK");
+
     console.error("Referenz löschen fehlgeschlagen:", error);
 
     return NextResponse.json(
-      {
-        error: "Die Referenz konnte nicht gelöscht werden.",
-      },
+      { error: "Die Referenz konnte nicht gelöscht werden." },
       { status: 500 }
     );
+
+  } finally {
+    client.release();
   }
 }

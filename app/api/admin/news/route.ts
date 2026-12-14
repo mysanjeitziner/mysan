@@ -1,250 +1,310 @@
+﻿import { NextResponse } from "next/server";
+import { Pool } from "pg";
+import { randomUUID } from "node:crypto";
+import { getAdminUser } from "@/lib/auth-admin";
 
-import { NextResponse } from 'next/server'
-import { Readable } from 'node:stream'
-import cloudinary from '@/lib/cloudinary'
-import type {
-  UploadApiErrorResponse,
-  UploadApiResponse,
-} from 'cloudinary'
-import { sql } from '@/lib/neon'
-import { getAdminUser } from '@/lib/auth-admin'
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
-export const runtime = 'nodejs'
+const databaseUrl = process.env.DATABASE_URL;
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024
+if (!databaseUrl) {
+  throw new Error("DATABASE_URL fehlt.");
+}
 
-const ALLOWED_MIME_TYPES = [
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-]
+const pool = new Pool({
+  connectionString: databaseUrl,
+  max: 5,
+});
+
+const MAX_FILE_SIZE = 4 * 1024 * 1024;
+
+const MIME_EXTENSIONS: Record<string, string> = {
+  "image/jpeg": ".jpg",
+  "image/png": ".png",
+  "image/webp": ".webp",
+};
 
 function createSlug(text: string) {
   return text
     .toLowerCase()
     .trim()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
-function uploadToCloudinary(
+function validImageSignature(
   buffer: Buffer,
-  publicId: string
-): Promise<{ secure_url: string; public_id: string }> {
-  return new Promise((resolve, reject) => {
-    const uploadStream = cloudinary.uploader.upload_stream(
-      {
-        folder: 'mysan/news',
-        public_id: publicId,
-        resource_type: 'image',
-        overwrite: false,
-        invalidate: true,
-      },
-      (
-        error: UploadApiErrorResponse | undefined,
-        result: UploadApiResponse | undefined
-      ) => {
-        if (error) {
-          reject(error)
-          return
-        }
+  mimeType: string
+): boolean {
+  if (mimeType === "image/jpeg") {
+    return (
+      buffer.length >= 3 &&
+      buffer[0] === 0xff &&
+      buffer[1] === 0xd8 &&
+      buffer[2] === 0xff
+    );
+  }
 
-        if (!result?.secure_url || !result.public_id) {
-          reject(
-            new Error('Cloudinary hat keine gültige Bild-URL geliefert.')
-          )
-          return
-        }
+  if (mimeType === "image/png") {
+    return (
+      buffer.length >= 8 &&
+      buffer.subarray(0, 8).equals(
+        Buffer.from([
+          137, 80, 78, 71, 13, 10, 26, 10,
+        ])
+      )
+    );
+  }
 
-        resolve({
-          secure_url: result.secure_url,
-          public_id: result.public_id,
-        })
-      }
-    )
+  if (mimeType === "image/webp") {
+    return (
+      buffer.length >= 12 &&
+      buffer.toString("ascii", 0, 4) === "RIFF" &&
+      buffer.toString("ascii", 8, 12) === "WEBP"
+    );
+  }
 
-    Readable.from(buffer).pipe(uploadStream)
-  })
+  return false;
 }
+
+/* =========================================================
+ POST - NEWS MIT OPTIONALEN BILDERN ERSTELLEN
+========================================================= */
 
 export async function POST(request: Request) {
-  let uploadedPublicId: string | null = null
+  const admin = await getAdminUser();
+
+  if (!admin) {
+    return NextResponse.json(
+      {
+        success: false,
+        error:
+          "Nicht angemeldet oder keine Admin-Berechtigung.",
+      },
+      { status: 401 }
+    );
+  }
+
+  let client;
 
   try {
-    /* ADMIN-BERECHTIGUNG PRÜFEN */
+    const formData = await request.formData();
 
-    const admin = await getAdminUser()
+    const title = String(
+      formData.get("title") ?? ""
+    ).trim();
 
-    if (!admin) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: 'Nicht angemeldet oder keine Admin-Berechtigung.',
-        },
-        { status: 401 }
-      )
-    }
+    const excerpt = String(
+      formData.get("excerpt") ?? ""
+    ).trim();
 
-    /* FORMULAR LESEN */
+    const content = String(
+      formData.get("content") ?? ""
+    ).trim();
 
-    const formData = await request.formData()
+    const published =
+      formData.get("published") === "true";
 
-    const title = String(formData.get('title') ?? '').trim()
-    const excerpt = String(formData.get('excerpt') ?? '').trim()
-    const content = String(formData.get('content') ?? '').trim()
+    const featured =
+      formData.get("featured") === "true";
 
-    const published = formData.get('published') === 'true'
-    const featured = formData.get('featured') === 'true'
+    const fileValue = formData.get("file");
 
-    const fileValue = formData.get('file')
     const file =
-      fileValue instanceof File && fileValue.size > 0
+      fileValue instanceof File &&
+      fileValue.size > 0
         ? fileValue
-        : null
+        : null;
 
     if (!title) {
       return NextResponse.json(
         {
           success: false,
-          error: 'Bitte einen Titel eingeben.',
+          error: "Bitte einen Titel eingeben.",
         },
         { status: 400 }
-      )
+      );
     }
 
-    const slug = createSlug(title)
+    const slug = createSlug(title);
 
     if (!slug) {
       return NextResponse.json(
         {
           success: false,
           error:
-            'Aus dem Titel konnte kein gültiger Slug erstellt werden.',
+            "Aus dem Titel konnte kein gültiger Slug erstellt werden.",
         },
         { status: 400 }
-      )
+      );
     }
 
-    if (file && !ALLOWED_MIME_TYPES.includes(file.type)) {
+    if (file && !MIME_EXTENSIONS[file.type]) {
       return NextResponse.json(
         {
           success: false,
-          error: 'Nur JPG, PNG und WebP sind erlaubt.',
+          error:
+            "Nur JPG, PNG und WebP sind erlaubt.",
         },
         { status: 400 }
-      )
+      );
     }
 
     if (file && file.size > MAX_FILE_SIZE) {
       return NextResponse.json(
         {
           success: false,
-          error: 'Das Bild darf maximal 10 MB gross sein.',
+          error:
+            "Das Bild darf maximal 4 MB gross sein.",
         },
         { status: 400 }
-      )
+      );
     }
 
-    /* ID UND BILD-URL VORBEREITEN */
-
-    const id = crypto.randomUUID()
-    let imageUrl: string | null = null
-
-    /* BILD ZU CLOUDINARY HOCHLADEN */
+    let buffer: Buffer | null = null;
 
     if (file) {
-      const buffer = Buffer.from(await file.arrayBuffer())
+      buffer = Buffer.from(
+        await file.arrayBuffer()
+      );
 
-      const result = await uploadToCloudinary(buffer, id)
-
-      imageUrl = result.secure_url
-      uploadedPublicId = result.public_id
-
-      console.log('NEWS IMAGE UPLOADED:', imageUrl)
+      if (!validImageSignature(buffer, file.type)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Ungültige Bilddatei.",
+          },
+          { status: 400 }
+        );
+      }
     }
 
-    /* NEWS IN NEON SPEICHERN */
+    const newsId = randomUUID();
+    const imageId = file ? randomUUID() : null;
 
-    const rows = await sql`
-      INSERT INTO public.news (
-        id,
+    const imageUrl = imageId
+      ? `/api/media/${imageId}`
+      : null;
+
+    client = await pool.connect();
+
+    await client.query("BEGIN");
+
+    /* =====================================================
+       BILD IN NEON SPEICHERN
+    ===================================================== */
+
+    if (file && buffer && imageId) {
+      const filename =
+        imageId + MIME_EXTENSIONS[file.type];
+
+      await client.query(
+        `INSERT INTO public.media_files
+         (
+           id,
+           filename,
+           mime_type,
+           file_size,
+           data
+         )
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          imageId,
+          filename,
+          file.type,
+          buffer.length,
+          buffer,
+        ]
+      );
+    }
+
+    /* =====================================================
+       NEWS IN NEON SPEICHERN
+    ===================================================== */
+
+    const result = await client.query(
+      `INSERT INTO public.news
+       (
+         id,
+         title,
+         slug,
+         excerpt,
+         content,
+         image_url,
+         published,
+         featured,
+         created_at,
+         updated_at
+       )
+       VALUES
+       (
+         $1, $2, $3, $4, $5,
+         $6, $7, $8, NOW(), NOW()
+       )
+       RETURNING id, slug`,
+      [
+        newsId,
         title,
         slug,
-        excerpt,
-        content,
-        image_url,
+        excerpt || null,
+        content || null,
+        imageUrl,
         published,
         featured,
-        created_at,
-        updated_at
-      )
-      VALUES (
-        ${id},
-        ${title},
-        ${slug},
-        ${excerpt || null},
-        ${content || null},
-        ${imageUrl},
-        ${published},
-        ${featured},
-        NOW(),
-        NOW()
-      )
-      RETURNING id, slug
-    `
+      ]
+    );
 
-    if (rows.length === 0) {
+    if (result.rowCount !== 1) {
       throw new Error(
-        'Die News konnte nicht in Neon gespeichert werden.'
-      )
+        "Die News konnte nicht gespeichert werden."
+      );
     }
 
-    /* UPLOAD ERFOLGREICH ABGESCHLOSSEN */
-
-    uploadedPublicId = null
+    await client.query("COMMIT");
 
     return NextResponse.json(
       {
         success: true,
-        id: rows[0].id,
-        slug: rows[0].slug,
+        id: result.rows[0].id,
+        slug: result.rows[0].slug,
       },
       { status: 201 }
-    )
+    );
+
   } catch (error) {
-    console.error('ADMIN NEWS CREATE ERROR:', error)
-
-    /* BILD ENTFERNEN, WENN DAS SPEICHERN FEHLSCHLÄGT */
-
-    if (uploadedPublicId) {
-      try {
-        await cloudinary.uploader.destroy(uploadedPublicId, {
-          resource_type: 'image',
-          invalidate: true,
-        })
-      } catch (cleanupError) {
-        console.error('NEWS IMAGE CLEANUP ERROR:', cleanupError)
-      }
+    if (client) {
+      await client.query("ROLLBACK").catch(() => {});
     }
+
+    console.error(
+      "ADMIN NEWS CREATE ERROR:",
+      error
+    );
 
     const message =
       error instanceof Error
         ? error.message
-        : 'Die News konnte nicht gespeichert werden.'
+        : "Die News konnte nicht gespeichert werden.";
 
     const isDuplicate =
-      /duplicate key|unique constraint/i.test(message)
+      /duplicate key|unique constraint/i.test(message);
 
     return NextResponse.json(
       {
         success: false,
         error: isDuplicate
-          ? 'Dieser News-Slug existiert bereits. Bitte ändere den Titel.'
-          : message,
+          ? "Dieser News-Slug existiert bereits. Bitte ändere den Titel."
+          : "Die News konnte nicht gespeichert werden.",
       },
       { status: isDuplicate ? 409 : 500 }
-    )
+    );
+
+  } finally {
+    if (client) {
+      client.release();
+    }
   }
 }

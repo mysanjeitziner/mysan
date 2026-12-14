@@ -1,15 +1,20 @@
+﻿'use server'
 
-'use server'
-
-import { Readable } from 'node:stream'
-import cloudinary from '@/lib/cloudinary'
-import type {
-  UploadApiErrorResponse,
-  UploadApiResponse,
-} from 'cloudinary'
+import { Pool } from 'pg'
+import { randomUUID } from 'node:crypto'
 import { getAdminUser } from '@/lib/auth-admin'
-import { sql } from '@/lib/neon'
 import { revalidatePath } from 'next/cache'
+
+const databaseUrl = process.env.DATABASE_URL
+
+if (!databaseUrl) {
+  throw new Error('DATABASE_URL fehlt.')
+}
+
+const pool = new Pool({
+  connectionString: databaseUrl,
+  max: 5,
+})
 
 const ALLOWED_PAGES = [
   'home',
@@ -20,24 +25,83 @@ const ALLOWED_PAGES = [
 
 type Page = (typeof ALLOWED_PAGES)[number]
 
-type ExistingMedia = {
-  id: string
-  storage_path: string | null
-  public_url: string | null
+const MAX_FILE_SIZE = 4 * 1024 * 1024
+
+const MIME_EXTENSIONS: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/avif': '.avif',
 }
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function isValidPage(page: string): page is Page {
   return ALLOWED_PAGES.includes(page as Page)
 }
 
-async function requireAdmin() {
-  const user = await getAdminUser()
+function getNeonImageId(
+  imageUrl: string | null
+): string | null {
+  if (!imageUrl) return null
 
-  if (!user) {
+  const match = imageUrl.match(
+    /^\/api\/media\/([0-9a-f-]{36})$/i
+  )
+
+  if (!match || !UUID_PATTERN.test(match[1])) {
     return null
   }
 
-  return user
+  return match[1]
+}
+
+function validImageSignature(
+  buffer: Buffer,
+  mimeType: string
+): boolean {
+  if (mimeType === 'image/jpeg') {
+    return (
+      buffer.length >= 3 &&
+      buffer[0] === 0xff &&
+      buffer[1] === 0xd8 &&
+      buffer[2] === 0xff
+    )
+  }
+
+  if (mimeType === 'image/png') {
+    return (
+      buffer.length >= 8 &&
+      buffer.subarray(0, 8).equals(
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+      )
+    )
+  }
+
+  if (mimeType === 'image/webp') {
+    return (
+      buffer.length >= 12 &&
+      buffer.toString('ascii', 0, 4) === 'RIFF' &&
+      buffer.toString('ascii', 8, 12) === 'WEBP'
+    )
+  }
+
+  if (mimeType === 'image/avif') {
+    return (
+      buffer.length >= 12 &&
+      buffer.toString('ascii', 4, 8) === 'ftyp' &&
+      ['avif', 'avis'].includes(
+        buffer.toString('ascii', 8, 12)
+      )
+    )
+  }
+
+  return false
+}
+
+async function requireAdmin() {
+  return await getAdminUser()
 }
 
 function refreshMediaPages() {
@@ -50,141 +114,36 @@ function refreshMediaPages() {
   revalidatePath('/admin/website-inhalte')
 }
 
-/*
-=========================================================
-CLOUDINARY – BILD HOCHLADEN
-=========================================================
-*/
-
-async function uploadToCloudinary(
-  buffer: Buffer,
-  page: Page
-): Promise<UploadApiResponse> {
-  return new Promise((resolve, reject) => {
-    const publicId = `${page}-${crypto.randomUUID()}`
-
-    const uploadStream = cloudinary.uploader.upload_stream(
-      {
-        folder: 'mysan/page-media',
-        public_id: publicId,
-        resource_type: 'image',
-        overwrite: false,
-      },
-      (
-        error: UploadApiErrorResponse | undefined,
-        result: UploadApiResponse | undefined
-      ) => {
-        if (error) {
-          reject(error)
-          return
-        }
-
-        if (!result) {
-          reject(new Error('Cloudinary hat kein Upload-Ergebnis geliefert.'))
-          return
-        }
-
-        resolve(result)
-      }
-    )
-
-    Readable.from(buffer).pipe(uploadStream)
-  })
-}
-
-/*
-=========================================================
-CLOUDINARY – PUBLIC ID AUS URL ERMITTELN
-=========================================================
-*/
-
-function getCloudinaryPublicId(
-  storagePath: string | null,
-  publicUrl: string | null
-): string | null {
-  if (
-    storagePath &&
-    storagePath.startsWith('mysan/page-media/')
-  ) {
-    return storagePath
-  }
-
-  if (!publicUrl) {
-    return null
-  }
-
-  try {
-    const url = new URL(publicUrl)
-
-    if (url.hostname !== 'res.cloudinary.com') {
-      return null
-    }
-
-    const marker = '/image/upload/'
-    const markerIndex = url.pathname.indexOf(marker)
-
-    if (markerIndex === -1) {
-      return null
-    }
-
-    let publicId = url.pathname.slice(
-      markerIndex + marker.length
-    )
-
-    publicId = publicId.replace(/^v\d+\//, '')
-    publicId = decodeURIComponent(publicId)
-    publicId = publicId.replace(/\.[^/.]+$/, '')
-
-    if (!publicId.startsWith('mysan/page-media/')) {
-      return null
-    }
-
-    return publicId
-  } catch {
-    return null
-  }
-}
-
-/*
-=========================================================
-CLOUDINARY – BILD LÖSCHEN
-=========================================================
-*/
-
-async function deleteCloudinaryImage(
-  publicId: string | null
+async function removeUnusedImage(
+  client: import('pg').PoolClient,
+  imageUrl: string | null
 ) {
-  if (!publicId) {
-    return
-  }
+  const imageId = getNeonImageId(imageUrl)
 
-  try {
-    const result = await cloudinary.uploader.destroy(publicId, {
-      resource_type: 'image',
-      invalidate: true,
-    })
+  if (!imageId) return
 
-    if (
-      result.result !== 'ok' &&
-      result.result !== 'not found'
-    ) {
-      console.warn(
-        'CLOUDINARY DELETE WARNING:',
-        result
-      )
-    }
-  } catch (error) {
-    console.error('CLOUDINARY DELETE ERROR:', error)
-  }
+  await client.query(
+    `DELETE FROM public.media_files
+     WHERE id = $1
+     AND NOT EXISTS (
+       SELECT 1 FROM public.page_media
+       WHERE public_url = $2
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM public.reference_images
+       WHERE image_url = $2
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM public.news
+       WHERE image_url = $2
+     )`,
+    [imageId, imageUrl]
+  )
 }
 
-/*
-=========================================================
-HERO-BILD HOCHLADEN / ERSETZEN
-NEON: DATENBANK
-CLOUDINARY: STORAGE
-=========================================================
-*/
+/* =========================================================
+ HERO-BILD HOCHLADEN ODER ERSETZEN
+ ========================================================= */
 
 export async function uploadPageMedia(formData: FormData) {
   const user = await requireAdmin()
@@ -224,24 +183,28 @@ export async function uploadPageMedia(formData: FormData) {
     }
   }
 
-  const allowedTypes = [
-    'image/jpeg',
-    'image/png',
-    'image/webp',
-    'image/avif',
-  ]
-
-  if (!allowedTypes.includes(file.type)) {
+  if (!MIME_EXTENSIONS[file.type]) {
     return {
       success: false,
       error: 'Nur JPG, PNG, WebP oder AVIF sind erlaubt.',
     }
   }
 
-  if (file.size > 10 * 1024 * 1024) {
+  if (file.size > MAX_FILE_SIZE) {
     return {
       success: false,
-      error: 'Das Bild darf maximal 10 MB gross sein.',
+      error: 'Das Bild darf maximal 4 MB gross sein.',
+    }
+  }
+
+  const buffer = Buffer.from(
+    await file.arrayBuffer()
+  )
+
+  if (!validImageSignature(buffer, file.type)) {
+    return {
+      success: false,
+      error: 'Die Bilddatei ist ungültig.',
     }
   }
 
@@ -249,126 +212,126 @@ export async function uploadPageMedia(formData: FormData) {
     1,
     Math.max(
       0,
-      Number.isFinite(opacityValue) ? opacityValue : 0.18
+      Number.isFinite(opacityValue)
+        ? opacityValue
+        : 0.18
     )
   )
 
-  /*
-  ---------------------------------------------------------
-  BISHERIGEN DATENSATZ AUS NEON LADEN
-  ---------------------------------------------------------
-  */
+  const imageId = randomUUID()
 
-  let oldMedia: ExistingMedia | null = null
+  const filename =
+    imageId + MIME_EXTENSIONS[file.type]
 
-  try {
-    const rows = await sql`
-      SELECT id, storage_path, public_url
-      FROM public.page_media
-      WHERE page = ${pageValue}
-        AND media_type = 'hero'
-      LIMIT 1
-    `
+  const publicUrl = `/api/media/${imageId}`
 
-    oldMedia = (rows[0] as ExistingMedia | undefined) ?? null
-  } catch (error) {
-    console.error('NEON LOAD PAGE MEDIA ERROR:', error)
-
-    return {
-      success: false,
-      error: 'Das bestehende Bild konnte nicht geladen werden.',
-    }
-  }
-
-  /*
-  ---------------------------------------------------------
-  BILD ZU CLOUDINARY HOCHLADEN
-  ---------------------------------------------------------
-  */
-
-  const buffer = Buffer.from(await file.arrayBuffer())
-
-  let uploaded: UploadApiResponse
+  const client = await pool.connect()
 
   try {
-    uploaded = await uploadToCloudinary(buffer, pageValue)
-  } catch (error) {
-    console.error('CLOUDINARY PAGE MEDIA UPLOAD ERROR:', error)
+    await client.query('BEGIN')
 
-    return {
-      success: false,
-      error: 'Das Bild konnte nicht zu Cloudinary hochgeladen werden.',
-    }
-  }
-
-  const publicUrl = uploaded.secure_url
-  const publicId = uploaded.public_id
-
-  /*
-  ---------------------------------------------------------
-  METADATEN IN NEON SPEICHERN
-  ---------------------------------------------------------
-  */
-
-  try {
-    await sql`
-      INSERT INTO public.page_media (
-        page,
-        media_type,
-        storage_path,
-        public_url,
-        alt_text,
-        opacity,
-        visible,
-        updated_at
-      )
-      VALUES (
-        ${pageValue},
-        'hero',
-        ${publicId},
-        ${publicUrl},
-        ${altText || null},
-        ${opacity},
-        TRUE,
-        NOW()
-      )
-      ON CONFLICT (page)
-      DO UPDATE SET
-        media_type = EXCLUDED.media_type,
-        storage_path = EXCLUDED.storage_path,
-        public_url = EXCLUDED.public_url,
-        alt_text = EXCLUDED.alt_text,
-        opacity = EXCLUDED.opacity,
-        visible = TRUE,
-        updated_at = NOW()
-    `
-  } catch (error) {
-    console.error('NEON SAVE PAGE MEDIA ERROR:', error)
-
-    await deleteCloudinaryImage(publicId)
-
-    return {
-      success: false,
-      error:
-        'Das Bild wurde hochgeladen, konnte aber nicht in Neon gespeichert werden.',
-    }
-  }
-
-  /*
-  ---------------------------------------------------------
-  ALTES BILD AUS CLOUDINARY ENTFERNEN
-  ---------------------------------------------------------
-  */
-
-  if (oldMedia) {
-    const oldPublicId = getCloudinaryPublicId(
-      oldMedia.storage_path,
-      oldMedia.public_url
+    // Vorhandenes Bild sperren und laden.
+    const oldResult = await client.query(
+      `SELECT id, public_url
+       FROM public.page_media
+       WHERE page = $1
+       AND media_type = 'hero'
+       FOR UPDATE`,
+      [pageValue]
     )
 
-    if (oldPublicId && oldPublicId !== publicId) {
-      await deleteCloudinaryImage(oldPublicId)
+    const oldMedia = oldResult.rows[0] ?? null
+
+    // Neues Bild direkt in Neon speichern.
+    await client.query(
+      `INSERT INTO public.media_files
+       (
+         id,
+         filename,
+         mime_type,
+         file_size,
+         data
+       )
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        imageId,
+        filename,
+        file.type,
+        buffer.length,
+        buffer,
+      ]
+    )
+
+    // Bildinformationen speichern.
+    await client.query(
+      `INSERT INTO public.page_media
+       (
+         page,
+         media_type,
+         storage_path,
+         public_url,
+         alt_text,
+         opacity,
+         visible,
+         updated_at
+       )
+       VALUES
+       (
+         $1,
+         'hero',
+         $2,
+         $3,
+         $4,
+         $5,
+         TRUE,
+         NOW()
+       )
+       ON CONFLICT (page, media_type)
+       DO UPDATE SET
+         storage_path = EXCLUDED.storage_path,
+         public_url = EXCLUDED.public_url,
+         alt_text = EXCLUDED.alt_text,
+         opacity = EXCLUDED.opacity,
+         visible = TRUE,
+         updated_at = NOW()`,
+      [
+        pageValue,
+        imageId,
+        publicUrl,
+        altText || null,
+        opacity,
+      ]
+    )
+
+    // Altes Bild nur entfernen, wenn es
+    // nirgendwo sonst verwendet wird.
+    if (
+      oldMedia?.public_url &&
+      oldMedia.public_url !== publicUrl
+    ) {
+      await removeUnusedImage(
+        client,
+        oldMedia.public_url
+      )
     }
+
+    await client.query('COMMIT')
+
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+
+    console.error(
+      'NEON PAGE MEDIA UPLOAD ERROR:',
+      error
+    )
+
+    return {
+      success: false,
+      error: 'Das Bild konnte nicht gespeichert werden.',
+    }
+
+  } finally {
+    client.release()
   }
 
   refreshMediaPages()
@@ -379,12 +342,9 @@ export async function uploadPageMedia(formData: FormData) {
   }
 }
 
-/*
-=========================================================
-TRANSPARENZ UND ALT-TEXT SPEICHERN
-NEON: DATENBANK
-=========================================================
-*/
+/* =========================================================
+ TRANSPARENZ UND ALT-TEXT SPEICHERN
+ ========================================================= */
 
 export async function updatePageMediaSettings(
   formData: FormData
@@ -404,7 +364,9 @@ export async function updatePageMediaSettings(
     formData.get('alt_text') || ''
   ).trim()
 
-  const opacityValue = Number(formData.get('opacity'))
+  const opacityValue = Number(
+    formData.get('opacity')
+  )
 
   if (
     typeof pageValue !== 'string' ||
@@ -420,30 +382,41 @@ export async function updatePageMediaSettings(
     1,
     Math.max(
       0,
-      Number.isFinite(opacityValue) ? opacityValue : 0.18
+      Number.isFinite(opacityValue)
+        ? opacityValue
+        : 0.18
     )
   )
 
   try {
-    const rows = await sql`
-      UPDATE public.page_media
-      SET
-        alt_text = ${altText || null},
-        opacity = ${opacity},
-        updated_at = NOW()
-      WHERE page = ${pageValue}
-        AND media_type = 'hero'
-      RETURNING id
-    `
+    const result = await pool.query(
+      `UPDATE public.page_media
+       SET
+         alt_text = $1,
+         opacity = $2,
+         updated_at = NOW()
+       WHERE page = $3
+       AND media_type = 'hero'
+       RETURNING id`,
+      [
+        altText || null,
+        opacity,
+        pageValue,
+      ]
+    )
 
-    if (rows.length === 0) {
+    if (result.rowCount === 0) {
       return {
         success: false,
         error: 'Für diese Seite wurde kein Hero-Bild gefunden.',
       }
     }
+
   } catch (error) {
-    console.error('NEON UPDATE PAGE MEDIA ERROR:', error)
+    console.error(
+      'NEON UPDATE PAGE MEDIA ERROR:',
+      error
+    )
 
     return {
       success: false,
@@ -458,15 +431,13 @@ export async function updatePageMediaSettings(
   }
 }
 
-/*
-=========================================================
-HERO-BILD LÖSCHEN
-NEON: DATENBANK
-CLOUDINARY: STORAGE
-=========================================================
-*/
+/* =========================================================
+ HERO-BILD LÖSCHEN
+ ========================================================= */
 
-export async function deletePageMedia(formData: FormData) {
+export async function deletePageMedia(
+  formData: FormData
+) {
   const user = await requireAdmin()
 
   if (!user) {
@@ -488,86 +459,54 @@ export async function deletePageMedia(formData: FormData) {
     }
   }
 
-  /*
-  ---------------------------------------------------------
-  DATENSATZ IN NEON LÖSCHEN
-  ---------------------------------------------------------
-  */
-
-  let deletedMedia: ExistingMedia | null = null
+  const client = await pool.connect()
 
   try {
-    const rows = await sql`
-      DELETE FROM public.page_media
-      WHERE page = ${pageValue}
-        AND media_type = 'hero'
-      RETURNING id, storage_path, public_url
-    `
+    await client.query('BEGIN')
 
-    deletedMedia =
-      (rows[0] as ExistingMedia | undefined) ?? null
-  } catch (error) {
-    console.error('NEON DELETE PAGE MEDIA ERROR:', error)
+    const result = await client.query(
+      `DELETE FROM public.page_media
+       WHERE page = $1
+       AND media_type = 'hero'
+       RETURNING id, public_url`,
+      [pageValue]
+    )
 
-    return {
-      success: false,
-      error: 'Der Media-Datensatz konnte nicht gelöscht werden.',
-    }
-  }
-
-  if (!deletedMedia) {
-    return {
-      success: false,
-      error: 'Für diese Seite existiert kein Hero-Bild.',
-    }
-  }
-
-  /*
-  ---------------------------------------------------------
-  DATEI AUS CLOUDINARY LÖSCHEN
-  ---------------------------------------------------------
-  */
-
-  const publicId = getCloudinaryPublicId(
-    deletedMedia.storage_path,
-    deletedMedia.public_url
-  )
-
-  if (publicId) {
-    try {
-      const result = await cloudinary.uploader.destroy(publicId, {
-        resource_type: 'image',
-        invalidate: true,
-      })
-
-      if (
-        result.result !== 'ok' &&
-        result.result !== 'not found'
-      ) {
-        console.warn(
-          'CLOUDINARY DELETE WARNING:',
-          result
-        )
-
-        refreshMediaPages()
-
-        return {
-          success: true,
-          warning:
-            'Der Datenbankeintrag wurde gelöscht. Die Bilddatei konnte jedoch nicht aus Cloudinary entfernt werden.',
-        }
-      }
-    } catch (error) {
-      console.error('CLOUDINARY DELETE ERROR:', error)
-
-      refreshMediaPages()
+    if (result.rowCount === 0) {
+      await client.query('ROLLBACK')
 
       return {
-        success: true,
-        warning:
-          'Der Datenbankeintrag wurde gelöscht. Die Bilddatei konnte jedoch nicht aus Cloudinary entfernt werden.',
+        success: false,
+        error: 'Für diese Seite existiert kein Hero-Bild.',
       }
     }
+
+    const deletedMedia = result.rows[0]
+
+    // Bilddatei nur entfernen, wenn sie
+    // nicht von anderen Einträgen verwendet wird.
+    await removeUnusedImage(
+      client,
+      deletedMedia.public_url
+    )
+
+    await client.query('COMMIT')
+
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+
+    console.error(
+      'NEON DELETE PAGE MEDIA ERROR:',
+      error
+    )
+
+    return {
+      success: false,
+      error: 'Das Bild konnte nicht gelöscht werden.',
+    }
+
+  } finally {
+    client.release()
   }
 
   refreshMediaPages()

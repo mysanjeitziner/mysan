@@ -160,7 +160,7 @@ export async function getPageMedia(
 /* =========================================================
    STORAGE URL
 
-   Die Dateien liegen vorerst weiterhin in Supabase Storage.
+   Bilder werden aus Neon oder dem lokalen public-Ordner geladen.
    ========================================================= */
 
 export function getStorageUrl(
@@ -176,37 +176,26 @@ export function getStorageUrl(
     return null;
   }
 
-  // Bereits vollständige URLs direkt verwenden
+  // Bereits vollständige URLs beibehalten.
   if (
-    path.startsWith("http://") ||
-    path.startsWith("https://")
+    path.startsWith("https://") ||
+    path.startsWith("http://")
   ) {
     return path;
   }
 
-  // Lokale oder absolute Pfade direkt verwenden
+  // Neon-Bildadressen und lokale Pfade beibehalten.
   if (path.startsWith("/")) {
     return path;
   }
 
-  const supabaseUrl =
-    process.env.NEXT_PUBLIC_SUPABASE_URL;
-
-  if (!supabaseUrl) {
-    console.error(
-      "NEXT_PUBLIC_SUPABASE_URL fehlt. Storage-URL kann nicht erstellt werden."
-    );
-
-    return null;
-  }
-
-  return `${supabaseUrl}/storage/v1/object/public/${SITE_MEDIA_BUCKET}/${path}`;
+  // Relative Bildpfade auf lokale Dateien abbilden.
+  return "/" + path.replace(/^\/+/, "");
 }
 
 /* =========================================================
-   MEDIA URL
-   ========================================================= */
-
+ MEDIA URL
+========================================================= */
 export function getMediaUrl(
   media: PageMedia | null
 ): string | null {
