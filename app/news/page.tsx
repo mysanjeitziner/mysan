@@ -1,3 +1,5 @@
+﻿export const dynamic = 'force-dynamic'
+
 
 import Link from 'next/link'
 import PageHero from '@/components/page-hero'
@@ -141,7 +143,7 @@ export default async function NewsPage() {
       contents,
       'contact',
       'text',
-      'Wir freuen uns über Ihre Kontaktaufnahme.'
+      'Wir freuen uns Ã¼ber Ihre Kontaktaufnahme.'
     )
 
   const contactButton =
@@ -346,7 +348,7 @@ export default async function NewsPage() {
                           style={{ color: MYSAN_BLUE }}
                         >
                           {readMoreText}
-                          <span className="ml-2">→</span>
+                          <span className="ml-2">â†’</span>
                         </div>
 
                       </div>
@@ -400,7 +402,7 @@ export default async function NewsPage() {
                 className="inline-flex w-fit items-center rounded-full bg-white px-6 py-3 text-sm font-semibold text-neutral-900 transition hover:bg-neutral-100"
               >
                 {contactButton}
-                <span className="ml-3 text-lg">→</span>
+                <span className="ml-3 text-lg">â†’</span>
               </Link>
             )}
 
@@ -411,3 +413,4 @@ export default async function NewsPage() {
     </main>
   )
 }
+
