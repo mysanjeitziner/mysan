@@ -1,4 +1,4 @@
-﻿export const dynamic = 'force-dynamic'
+export const dynamic = 'force-dynamic'
 
 
 import Link from 'next/link'
@@ -348,7 +348,7 @@ export default async function NewsPage() {
                           style={{ color: MYSAN_BLUE }}
                         >
                           {readMoreText}
-                          <span className="ml-2">â†’</span>
+                          <span className="ml-2">→</span>
                         </div>
 
                       </div>
@@ -402,7 +402,7 @@ export default async function NewsPage() {
                 className="inline-flex w-fit items-center rounded-full bg-white px-6 py-3 text-sm font-semibold text-neutral-900 transition hover:bg-neutral-100"
               >
                 {contactButton}
-                <span className="ml-3 text-lg">â†’</span>
+                <span className="ml-3 text-lg">→</span>
               </Link>
             )}
 
